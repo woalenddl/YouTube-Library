@@ -1,10 +1,15 @@
 Morphe Manager → 패치 소스 → 원격 소스에 `https://github.com/woalenddl/YouTube-Library`를 등록하세요. 기존 로컬 Library 번들은 중복 선택하지 마세요.
 
-# YouTube Library Native v0.9.0 (unofficial)
+# YouTube Library Native v0.10.0 (unofficial)
 
 원본 YouTube 21.35.448 (versionCode 1561295329, API 29 이상)과 Morphe 2.8.0 전용 통합 프로필. 기존 YouTube의 동작과 화면을 재사용합니다.
 
-## v0.9.0 변경 사항
+## v0.10.0 변경 사항
+
+- 하단 설정 버튼에서 YouTube 설정, Morphe 설정, PiP 실행, PiP 권한 확인, 검정 배경 기본값을 선택합니다. 길게 누르면 YouTube 설정을 엽니다.
+- 재생 중 PiP 버튼을 누르면 원래 화면 비율로 먼저 요청하고, 실패하면 기본 창 설정으로 다시 시도합니다. Android가 거부하면 권한 화면을 안내합니다. 올인원 펌웨어가 PiP를 지원하지 않으면 이 패치로 시스템 창을 만들 수 없습니다.
+- Morphe Theme의 어두운 배경 기본색은 검정입니다. Android 12 이상은 앱별 야간 모드, 이전 버전은 메인 화면 시작 시 야간 모드를 요청합니다. 기기와 YouTube 자체 테마 우선순위에 따라 밝게 보이면 YouTube 설정 → 일반 → 디자인에서 어두운 테마를 선택하세요.
+- 실기기에서 메뉴 표시와 PiP 실행 및 테마 적용은 미검증입니다.
 
 번들 이름을 YouTube Library로 고정하고 별도의 버전 번호를 사용합니다. Morphe 2.8.0 기반 비공식 수정판입니다. 공식 번들과 중복 선택하지 마세요.
 
@@ -16,7 +21,7 @@ Morphe Manager → 패치 소스 → 원격 소스에 `https://github.com/woalen
 4. 위젯은 선택한 카드의 표지 또는 카드 일부를 저장합니다. 화면에서 읽지 못하면 첫 영상의 공개 썸네일을 요청합니다. 표지는 자동 갱신되지 않습니다. 이름과 표지는 홈 화면에 표시되므로 개인 정보가 보이지 않는지 저장 전에 확인하세요.
 5. 시크릿 상태나 계정 불일치 시 위젯 재생은 차단됩니다. 이전·다음·일시정지 및 시간 표시 위젯은 제거했습니다. 앱 내부 플레이어는 유지됩니다.
 
-## v0.9.0 동작 확인
+## v0.10.0 동작 확인
 
 1. 검색 한 번 → 시크릿 표시와 검색창이 열리는지 확인합니다. 검색 기록 보호는 실제 계정 기록으로 별도 확인해야 합니다.
 2. 시크릿에서 내 탭 한 번 → 종료 및 재생목록 복귀. 다시 시크릿에 진입하고 계정 메뉴에서 직접 종료해도 같은지 확인합니다.
@@ -25,7 +30,7 @@ Morphe Manager → 패치 소스 → 원격 소스에 `https://github.com/woalen
 
 ## Manager에서 사용
 
-1. 이전 Library 번들 대신 v0.9.0 통합 MPP를 등록합니다. 다른 공식 번들과 중복 적용하지 않습니다.
+1. 이전 Library 번들 대신 v0.10.0 통합 MPP를 등록합니다. 다른 공식 번들과 중복 적용하지 않습니다.
 2. 제공한 원본 21.35.448 APK를 선택합니다. 기존 패치 APK에 덧씌우지 않습니다.
 3. 'YouTube Library native'를 활성화합니다(기본 활성화). 'Custom branding' 이름은 YouTube Library, Clone app의 패키지는 app.morphe.android.youtube.drive입니다. 공식 MicroG support는 필수 의존성입니다.
 4. 이전 Library와 같은 서명이면 덮어쓰기 설치가 가능합니다. 일반 Morphe는 그대로 유지합니다.
@@ -51,6 +56,6 @@ https://github.com/MorpheApp/morphe-patches/tree/99002f12e624a9003d5379faf25a22a
 - upstream-source.tar.gz를 압축 해제하고 `python3 prepare_native.py morphe-patches-99002f12e624a9003d5379faf25a22adb9d04aa1`를 실행합니다.
 - JDK 21, JDK 17 toolchain, Gradle 9.9.4, Android SDK Platform 37.0 / Build Tools 36,37 준비.
 - upstream 폴더에서 `./gradlew :patches:buildAndroid -PpatchesName="YouTube Library"`
-- `patches/build/libs/patches-0.9.0.mpp`가 결과입니다.
+- `patches/build/libs/patches-0.10.0.mpp`가 결과입니다.
 - tests/ApplyNativeBundle.java는 원본 APK로 실제 패치 및 SDK DEX 검증을 실행합니다.
 - 공식 Morphe 후속 버전으로는 네이티브 심볼 재검증 및 통합 빌드가 필요합니다.
