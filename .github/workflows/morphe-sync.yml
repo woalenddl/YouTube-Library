@@ -1,0 +1,74 @@
+name: Morphe compatibility build
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 18 * * *'
+  push:
+    paths: ['.github/workflows/morphe-sync.yml']
+permissions:
+  contents: read
+  packages: read
+concurrency: morphe-sync
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag=$(gh api repos/MorpheApp/morphe-patches/releases/latest --jq .tag_name)
+          [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            [[ "${tag#v}" != 2.8.0 ]] || exit 0
+            if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=library-$tag" --jq '.artifacts[] | select(.expired==false) | .name' | grep -Fxq "library-$tag"; then exit 0; fi
+          fi
+          gh release download v0.10.0 -R "$GITHUB_REPOSITORY" -p '*source.zip' -O profile.zip
+          echo 'e7ea53d5fbed1aae2244c9500de65effdea4a94e56be4846349eb7b59a1c162c  profile.zip' | sha256sum -c -
+          unzip -q profile.zip -d profile
+          echo ready=yes >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.source.outputs.ready
+        with:
+          repository: MorpheApp/morphe-patches
+          ref: refs/tags/${{ steps.source.outputs.tag }}
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: steps.source.outputs.ready
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+      - if: steps.source.outputs.ready
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os, pathlib
+          p=pathlib.Path('profile/prepare_native.py')
+          v=os.environ['TAG'].lstrip('v')
+          s=p.read_text()
+          assert s.count('version = 2.8.0')==1
+          p.write_text(s.replace('version = 2.8.0','version = '+v).replace('version = 0.10.0','version = 0.10.1-dev.'+os.environ['GITHUB_RUN_NUMBER']))
+          PY
+          grep -F 'version = "21.35.448"' upstream/patches/src/main/kotlin/app/morphe/patches/youtube/shared/Constants.kt
+          python3 profile/prepare_native.py upstream
+          cd upstream
+          git rev-parse HEAD > ../upstream-commit.txt
+          bash gradlew :patches:buildAndroid --no-daemon -PpatchesName="YouTube Library"
+          unzip -tq patches/build/libs/*.mpp
+      - uses: actions/upload-artifact@v4
+        if: steps.source.outputs.ready
+        with:
+          name: library-${{ steps.source.outputs.tag }}
+          path: |
+            upstream/patches/build/libs/*.mpp
+            upstream-commit.txt
+            profile/prepare_native.py
