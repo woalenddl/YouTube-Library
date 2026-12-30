@@ -12,6 +12,11 @@ concurrency: morphe-sync
 jobs:
   candidate:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      base: ${{ steps.source.outputs.base }}
+      tag: ${{ steps.source.outputs.tag }}
+      release: ${{ steps.source.outputs.release }}
     timeout-minutes: 50
     steps:
       - id: source
@@ -22,10 +27,24 @@ jobs:
           tag=$(gh api repos/MorpheApp/morphe-patches/releases/latest --jq .tag_name)
           [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            [[ "${tag#v}" != 2.8.0 ]] || exit 0
-            if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=library-$tag" --jq '.artifacts[] | select(.expired==false) | .name' | grep -Fxq "library-$tag"; then exit 0; fi
-          fi
+          gh api "repos/$GITHUB_REPOSITORY/contents/patches-bundle.json?ref=main" --jq .content | base64 -d > live.json
+          python3 - "${tag#v}" <<'PY' >> "$GITHUB_OUTPUT"
+          import json,re,sys,os
+          def parse(v):
+              assert re.fullmatch(r'\d+\.\d+\.\d+',v)
+              return tuple(map(int,v.split('.')))
+          data=json.load(open('live.json'))
+          base=data['version']
+          major,minor,patch=parse(base)
+          prev=data.get('upstream_version')
+          if prev is None and base=='0.10.0': prev='2.8.0'
+          newer=parse(sys.argv[1])>parse(prev)
+          print('base='+base)
+          print(f'version={major}.{minor}.{patch+1}')
+          print('release='+str(newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
+          print('skip='+str(not newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
+          PY
+          grep -qx skip=true "$GITHUB_OUTPUT" && exit 0
           gh release download v0.10.0 -R "$GITHUB_REPOSITORY" -p '*source.zip' -O profile.zip
           echo 'e7ea53d5fbed1aae2244c9500de65effdea4a94e56be4846349eb7b59a1c162c  profile.zip' | sha256sum -c -
           unzip -q profile.zip -d profile
@@ -46,6 +65,7 @@ jobs:
             21
       - if: steps.source.outputs.ready
         env:
+          VERSION: ${{ steps.source.outputs.version }}
           TAG: ${{ steps.source.outputs.tag }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -56,19 +76,92 @@ jobs:
           v=os.environ['TAG'].lstrip('v')
           s=p.read_text()
           assert s.count('version = 2.8.0')==1
-          p.write_text(s.replace('version = 2.8.0','version = '+v).replace('version = 0.10.0','version = 0.10.1-dev.'+os.environ['GITHUB_RUN_NUMBER']))
+          p.write_text(s.replace('version = 2.8.0','version = '+v).replace('version = 0.10.0','version = '+os.environ['VERSION']))
           PY
           grep -F 'version = "21.35.448"' upstream/patches/src/main/kotlin/app/morphe/patches/youtube/shared/Constants.kt
           python3 profile/prepare_native.py upstream
+          for t in pip10 modes transitions shortcut09; do python3 "profile/tests/$t.py"; done
           cd upstream
+          git archive --prefix="morphe-patches-$(git rev-parse HEAD)/" --format=tar.gz HEAD > ../profile/upstream-source.tar.gz
           git rev-parse HEAD > ../upstream-commit.txt
           bash gradlew :patches:buildAndroid --no-daemon -PpatchesName="YouTube Library"
           unzip -tq patches/build/libs/*.mpp
+      - if: steps.source.outputs.ready
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+          TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          set -eu
+          mkdir dist
+          name="YouTube-Library-Native-v$VERSION"
+          cp upstream/patches/build/libs/*.mpp "dist/$name.mpp"
+          python3 - <<'PY'
+          import zipfile,glob,os
+          with zipfile.ZipFile(glob.glob('dist/*.mpp')[0]) as z:
+              assert z.testzip() is None
+              assert len(set(z.namelist()))==len(z.namelist())
+              manifest=z.read('META-INF/MANIFEST.MF').decode().splitlines()
+              assert 'Version: '+os.environ['VERSION'] in manifest and 'Name: YouTube Library' in manifest
+              d=z.read('classes.dex')
+              assert d.startswith(b'dex\n') and all(x in d for x in [b'NativeLibraryPatchKt',b'21.35.448',b'YouTube Library native'])
+              e=z.read('extensions/youtube.mpe')
+              assert e.startswith(b'dex\n')
+              for x in 'NativeLibraryWidget guardSearchBody shuffleClick LibraryMenu enterPictureInPictureMode offerGuestVisitor'.split():
+                  assert x.encode() in e,x
+              for x in ['layout/native_library_widget','xml/library_square','xml/library_wide','xml/native_library_widget_info']:
+                  assert z.read('nativelibrary/'+x+'.xml')
+          PY
+          cp upstream-commit.txt profile/
+          rm -f profile/VALIDATION.md profile/patches-bundle.json
+          mv profile/README.md profile/BASE-README.md
+          echo "Library $VERSION / Morphe $TAG / YouTube 21.35.448. Extract upstream-source.tar.gz and follow BASE-README.md with the new source folder and version. Static and simulated tests only." > profile/README.md
+          (cd profile && zip -qr "../dist/$name-source.zip" .)
+          (cd dist && sha256sum *.mpp *.zip > SHA256SUMS && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: steps.source.outputs.ready
         with:
           name: library-${{ steps.source.outputs.tag }}
-          path: |
-            upstream/patches/build/libs/*.mpp
-            upstream-commit.txt
-            profile/prepare_native.py
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: candidate
+    if: github.ref == 'refs/heads/main' && needs.candidate.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: library-${{ needs.candidate.outputs.tag }}
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VER: ${{ needs.candidate.outputs.version }}
+          BASE: ${{ needs.candidate.outputs.base }}
+          TAG: ${{ needs.candidate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO/contents/patches-bundle.json"
+          gh api "$api?ref=main" > old.json
+          jq -r .content old.json | base64 -d > live.json
+          test "$(jq -r .version live.json)" = "$BASE"
+          test "$(gh api repos/MorpheApp/morphe-patches/releases/latest --jq .tag_name)" = "$TAG"
+          name="YouTube-Library-Native-v$VER"
+          notes="Morphe $TAG · YouTube 21.35.448 · automated build and simulation checks only. APK and device untested."
+          if ! gh release view "v$VER" >/dev/null 2>&1; then
+            gh release create "v$VER" --draft --target "$GITHUB_SHA" --title "$name" --notes "$notes" dist/"$name.mpp" dist/"$name-source.zip" dist/SHA256SUMS
+          fi
+          gh release view "v$VER" --json body --jq .body | grep -Fq "Morphe $TAG ·"
+          mkdir verify
+          gh release download "v$VER" -D verify
+          (cd verify && sha256sum -c SHA256SUMS && unzip -tq "$name.mpp" && unzip -tq "$name-source.zip")
+          if [[ "$(gh release view "v$VER" --json isDraft --jq .isDraft)" == true ]]; then
+            cmp dist/SHA256SUMS verify/SHA256SUMS
+            gh release edit "v$VER" --draft=false
+          fi
+          url="https://github.com/$GH_REPO/releases/download/v$VER/$name.mpp"
+          curl --retry 4 --retry-all-errors -fsSL "$url" -o public.mpp
+          cmp public.mpp "verify/$name.mpp"
+          jq --arg v "$VER" --arg up "${TAG#v}" --arg url "$url" --arg notes "$notes" '.version=$v | .upstream_version=$up | .download_url=$url | .created_at=(now|todateiso8601) | .description=$notes' live.json > next.json
+          gh api -X PUT "$api" -f branch=main -f message="Publish Library $VER for Morphe $TAG" -f sha="$(jq -r .sha old.json)" -f content="$(base64 -w0 next.json)"
