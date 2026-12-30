@@ -1,6 +1,6 @@
 --- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
 +++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,318 @@
 +package app.morphe.extension.youtube.patches.library;
 +
 +import android.app.*;
@@ -78,14 +78,14 @@
 +        p=new WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
 +            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,PixelFormat.TRANSLUCENT);
 +        p.gravity=Gravity.TOP|Gravity.LEFT;
-+        bar=dp(40);
-+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-1);lp.topMargin=bar;
-+        root.addView(slot,lp);
-+        LinearLayout row=new LinearLayout(a);row.setBackgroundColor(0xff202124);
-+        root.addView(row,new FrameLayout.LayoutParams(-1,bar));
-+        TextView move=label(video instanceof SurfaceView?"이동 S":"이동 T");row.addView(move,new LinearLayout.LayoutParams(0,-1,1));
-+        TextView pip=label("PiP");row.addView(pip,dp(44),-1);
-+        pip.setContentDescription("시스템 PiP로 전환");
++        bar=0;
++        root.addView(slot,new FrameLayout.LayoutParams(-1,-1));
++        controls=new FrameLayout(a);
++        controls.setBackground(new android.graphics.drawable.GradientDrawable(
++            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
++            new int[]{0x94000000,0x08000000,0x40000000}));
++        root.addView(controls,new FrameLayout.LayoutParams(-1,-1));
++        View pip=icon(0,"시스템 PiP로 전환",Gravity.TOP|Gravity.LEFT);
 +        pip.setOnClickListener(x->{
 +            if(!a.getPackageManager().hasSystemFeature("android.software.picture_in_picture")){
 +                message(a,"시스템 PiP 미지원");return;
@@ -93,12 +93,14 @@
 +            useSystem=true;
 +            finish(true);
 +        });
-+        TextView back=label("복귀");row.addView(back,dp(60),-1);back.setOnClickListener(x->finish(true));
-+        TextView close=label("×");close.setTextSize(26);close.setContentDescription("창 닫기");row.addView(close,dp(42),-1);
-+        close.setOnClickListener(x->finish(false));
-+        TextView corner=label("◢");corner.setBackgroundColor(0x77000000);corner.setContentDescription("크기 조절");
-+        root.addView(corner,new FrameLayout.LayoutParams(dp(40),dp(40),Gravity.BOTTOM|Gravity.RIGHT));
-+        move.setOnTouchListener(drag(false));corner.setOnTouchListener(drag(true));
++        icon(1,"원래 화면으로 복귀",Gravity.TOP|Gravity.CENTER_HORIZONTAL).setOnClickListener(x->finish(true));
++        icon(2,"창 닫기",Gravity.TOP|Gravity.RIGHT).setOnClickListener(x->finish(false));
++        icon(3,"크기 조절",Gravity.BOTTOM|Gravity.RIGHT).setOnTouchListener(drag(true));
++        diagnostic=new TextView(a);
++        diagnostic.setBackgroundColor(0xdf181818);diagnostic.setTextColor(Color.WHITE);
++        diagnostic.setTextSize(13);diagnostic.setGravity(Gravity.CENTER);diagnostic.setPadding(dp(4),dp(4),dp(4),dp(4));
++        diagnostic.setVisibility(View.GONE);
++        root.addView(diagnostic,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER));
 +        View touch=new View(a);slot.addView(touch,new FrameLayout.LayoutParams(-1,-1));
 +        ScaleGestureDetector scale=new ScaleGestureDetector(a,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
 +            public boolean onScale(ScaleGestureDetector d){resize(Math.round(p.width*d.getScaleFactor()));return true;}
@@ -106,27 +108,118 @@
 +        scale.setQuickScaleEnabled(false);
 +        GestureDetector tap=new GestureDetector(a,new GestureDetector.SimpleOnGestureListener(){
 +            public boolean onDown(MotionEvent e){return true;}
++            public boolean onSingleTapConfirmed(MotionEvent e){
++                visible(controls.getVisibility()!=View.VISIBLE);return true;
++            }
++            public void onLongPress(MotionEvent e){if(!closed)inspectVideo();}
 +            public boolean onDoubleTap(MotionEvent e){finish(true);return true;}
 +        });
-+        touch.setOnTouchListener((x,e)->{
-+            scale.onTouchEvent(e);
-+            if(!scale.isInProgress())tap.onTouchEvent(e);
-+            if(e.getActionMasked()==MotionEvent.ACTION_UP)save();
-+            return true;
++        View.OnTouchListener move=drag(false);
++        touch.setOnTouchListener(new View.OnTouchListener(){
++            boolean multi;
++            public boolean onTouch(View x,MotionEvent e){
++                if(e.getActionMasked()==MotionEvent.ACTION_DOWN)multi=false;
++                if(e.getPointerCount()>1)multi=true;
++                scale.onTouchEvent(e);
++                tap.onTouchEvent(e);
++                if(!multi && !closed)move.onTouch(x,e);
++                if(e.getActionMasked()==MotionEvent.ACTION_UP)save();
++                return true;
++            }
 +        });
 +    }
-+    TextView label(String s){TextView t=new TextView(a);t.setText(s);t.setGravity(Gravity.CENTER);t.setTextColor(Color.WHITE);t.setTextSize(14);return t;}
++    FrameLayout controls;
++    TextView diagnostic;
++    boolean inspecting;
++    final Runnable hide=()->visible(false);
++    void visible(boolean show){
++        controls.removeCallbacks(hide);
++        controls.setVisibility(show?View.VISIBLE:View.GONE);
++        if(show)controls.postDelayed(hide,2800);
++    }
++    View icon(int id,String name,int gravity){
++        View b=new View(a){
++            final Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);
++            protected void onDraw(Canvas c){
++                c.save();c.scale(getWidth()/48f,getHeight()/48f);
++                ink.setColor(isPressed()?0x99000000:0x46000000);
++                ink.setStyle(Paint.Style.FILL);
++                if(id!=3)c.drawCircle(24,24,17,ink);
++                ink.setColor(Color.WHITE);ink.setStrokeWidth(2);ink.setStrokeCap(Paint.Cap.ROUND);
++                ink.setStyle(Paint.Style.STROKE);
++                if(id==0){
++                    c.drawRoundRect(14,16,34,32,2,2,ink);
++                    ink.setStyle(Paint.Style.FILL);c.drawRect(23,23,31,29,ink);
++                }else if(id==1){
++                    for(int i=0;i<4;i++){
++                        c.drawLine(15,21,15,15,ink);c.drawLine(15,15,21,15,ink);c.rotate(90,24,24);
++                    }
++                }else if(id==2){
++                    c.drawLine(17,17,31,31,ink);c.drawLine(31,17,17,31,ink);
++                }else{
++                    c.drawLine(24,39,39,24,ink);c.drawLine(33,39,39,33,ink);
++                }
++                c.restore();
++            }
++        };
++        b.setContentDescription(name);b.setFocusable(true);
++        controls.addView(b,new FrameLayout.LayoutParams(dp(44),dp(44),gravity));
++        return b;
++    }
++    long position(){
++        try{return app.morphe.extension.youtube.patches.VideoInformation.getVideoTime();}
++        catch(RuntimeException ignored){return -1;}
++    }
++    void inspectVideo(){
++        if(inspecting)return;
++        inspecting=true;visible(false);diagnostic.setText("영상 출력 확인 중…");diagnostic.setVisibility(View.VISIBLE);
++        sample(0,position(),0,false);
++    }
++    void report(String result,long start){
++        if(closed)return;
++        long end=position();
++        String clock=start<0||end<0?"시간 미확인":end>start?"시간 진행":"시간 정지";
++        diagnostic.setText((video instanceof SurfaceView?"S":"T")+" · "+clock+" · "+result);
++        root.postDelayed(()->{diagnostic.setVisibility(View.GONE);inspecting=false;},6500);
++    }
++    void sample(int round,long start,int previous,boolean changed){
++        if(closed)return;
++        if(video.getParent()!=slot || !video.isShown()){report("화면 분리",start);return;}
++        if(video instanceof TextureView){
++            TextureView t=(TextureView)video;
++            if(!t.isAvailable() || t.getSurfaceTexture()==null){report("출력 없음",start);return;}
++            compareSample(round,start,previous,changed,Long.hashCode(t.getSurfaceTexture().getTimestamp()));
++            return;
++        }
++        SurfaceView surface=(SurfaceView)video;
++        if(!surface.getHolder().getSurface().isValid()){report("출력 없음",start);return;}
++        Bitmap tiny=Bitmap.createBitmap(12,8,Bitmap.Config.ARGB_8888);
++        try{
++            PixelCopy.request(surface,tiny,status->{
++                if(status!=PixelCopy.SUCCESS){tiny.recycle();report("측정 불가 "+status,start);return;}
++                int[] pixels=new int[96];tiny.getPixels(pixels,0,12,0,0,12,8);
++                tiny.recycle();
++                compareSample(round,start,previous,changed,java.util.Arrays.hashCode(pixels));
++            },new android.os.Handler(android.os.Looper.getMainLooper()));
++        }catch(RuntimeException ex){tiny.recycle();report("측정 불가",start);}
++    }
++    void compareSample(int round,long start,int previous,boolean changed,int value){
++        if(closed)return;
++        boolean moving=changed || (round>0 && previous!=value);
++        if(round>=4){report(moving?"화면 변화":"화면 동일",start);return;}
++        root.postDelayed(()->sample(round+1,start,value,moving),550);
++    }
 +    View.OnTouchListener drag(boolean size){
 +        return new View.OnTouchListener(){
 +            int x,y,w;float sx,sy;
 +            public boolean onTouch(View v,MotionEvent e){
 +                switch(e.getActionMasked()){
-+                    case MotionEvent.ACTION_DOWN:x=p.x;y=p.y;w=p.width;sx=e.getRawX();sy=e.getRawY();break;
++                    case MotionEvent.ACTION_DOWN:if(size)controls.removeCallbacks(hide);x=p.x;y=p.y;w=p.width;sx=e.getRawX();sy=e.getRawY();break;
 +                    case MotionEvent.ACTION_MOVE:
 +                        int dx=Math.round(e.getRawX()-sx);
 +                        if(!size){p.x=x+dx;p.y=y+Math.round(e.getRawY()-sy);}
 +                        resize(size?w+dx:w);break;
-+                    case MotionEvent.ACTION_UP:case MotionEvent.ACTION_CANCEL:save();break;
++                    case MotionEvent.ACTION_UP:case MotionEvent.ACTION_CANCEL:if(size)visible(true);save();break;
 +                }
 +                return true;
 +            }
@@ -142,7 +235,7 @@
 +    }
 +    void start(){
 +        p.x=prefs.getInt("x",dp(12));p.y=prefs.getInt("y",dp(12));resize(prefs.getInt("w",dp(320)));
-+        wm.addView(root,p);
++        wm.addView(root,p);visible(true);
 +        a.getApplication().registerActivityLifecycleCallbacks(this);
 +        detached=true;parent.removeView(video);
 +        slot.addView(video,0,new FrameLayout.LayoutParams(-1,-1));
@@ -226,6 +319,66 @@
 +    public void onActivityStopped(Activity b){}
 +    public void onActivitySaveInstanceState(Activity b,Bundle data){}
 +}
+--- a/tests/ui113.py
++++ b/tests/ui113.py
+@@ -0,0 +1,21 @@
++from pathlib import Path
++import tempfile,subprocess
++s=next(Path(__file__).resolve().parents[1].rglob('FloatingVideo.java')).read_text()
++body=s[s.index('    void compareSample'):s.index('    View.OnTouchListener drag')]
++assert 'bar=0;' in s and 'onSingleTapConfirmed' in s and 'onLongPress' in s and 'controls.postDelayed(hide,2800)' in s
++java="""class Test{
++ boolean closed; int[] values; String result; Test root=this;
++ void postDelayed(Runnable r,int ms){r.run();}
++ void sample(int round,long start,int prev,boolean moving){compareSample(round,start,prev,moving,values[round]);}
++ void report(String r,long p){result=r;}
++"""+body+"""
++ public static void main(String[] args){
++  Test t=new Test();
++  t.values=new int[]{8,8,8,8,8};t.sample(0,0,0,false);assert t.result.equals("화면 동일");
++  t.values[2]=9;t.sample(0,0,0,false);assert t.result.equals("화면 변화");
++  t.result=null;t.closed=true;t.sample(0,0,0,false);assert t.result==null;
++  System.out.println("PASS same, changed and closed");
++ }
++}"""
++with tempfile.TemporaryDirectory() as tmp:
++ f=Path(tmp)/'Test.java';f.write_text(java);subprocess.run(['java','-ea',str(f)],check=True)
+--- a/tests/window11.py
++++ b/tests/window11.py
+@@ -0,0 +1,33 @@
++from pathlib import Path
++import tempfile,subprocess
++s=next(Path(__file__).resolve().parents[1].rglob("FloatingVideo.java")).read_text()
++java="""class Test{
++ int bar=0;float aspect;int x,y,width,height;
++ Test wm=this,p=this,root=this;
++ static class Point{int x,y;}
++ int w,h;
++ Test getDefaultDisplay(){return this;}
++ boolean isAttachedToWindow(){return false;}
++ void updateViewLayout(Test r,Test a){}
++ void finish(boolean b){}
++ int dp(int x){return x;}
++ void getSize(Point q){q.x=w;q.y=h;}
++"""+s[s.index('    void resize('):s.index('    void start()')]+"""
++ public static void main(String[] args){
++  Test t=new Test();
++  for(int w:new int[]{800,1024,1280,1920,360}){
++   t.w=w;t.h=w==360?780:480;
++   for(float ratio:new float[]{9f/16,1,16f/9}){
++    t.aspect=ratio;
++    for(int x:new int[]{-800,0,123,5000})for(int size:new int[]{-500,180,320,3000}){
++     t.x=t.y=x;t.resize(size);
++     assert t.x>=0 && t.y>=0 && t.width>0 && t.height>0;
++     assert t.x+t.width<=t.w && t.y+t.height<=t.h;
++    }
++   }
++  }
++  System.out.println("PASS 240 window bound cases");
++ }
++}"""
++with tempfile.TemporaryDirectory() as tmp:
++ f=Path(tmp)/'Test.java';f.write_text(java);subprocess.run(['java','-ea',str(f)],check=True)
 --- a/tests/restore112.py
 +++ b/tests/restore112.py
 @@ -0,0 +1,42 @@
@@ -324,42 +477,6 @@
   System.out.println("PASS simulated PiP initial success, fallback success, rejection and exception paths");
   }}
  """
---- a/tests/window11.py
-+++ b/tests/window11.py
-@@ -0,0 +1,33 @@
-+from pathlib import Path
-+import tempfile,subprocess
-+s=next(Path(__file__).resolve().parents[1].rglob("FloatingVideo.java")).read_text()
-+java="""class Test{
-+ int bar=40;float aspect;int x,y,width,height;
-+ Test wm=this,p=this,root=this;
-+ static class Point{int x,y;}
-+ int w,h;
-+ Test getDefaultDisplay(){return this;}
-+ boolean isAttachedToWindow(){return false;}
-+ void updateViewLayout(Test r,Test a){}
-+ void finish(boolean b){}
-+ int dp(int x){return x;}
-+ void getSize(Point q){q.x=w;q.y=h;}
-+"""+s[s.index('    void resize('):s.index('    void start()')]+"""
-+ public static void main(String[] args){
-+  Test t=new Test();
-+  for(int w:new int[]{800,1024,1280,1920,360}){
-+   t.w=w;t.h=w==360?780:480;
-+   for(float ratio:new float[]{9f/16,1,16f/9}){
-+    t.aspect=ratio;
-+    for(int x:new int[]{-800,0,123,5000})for(int size:new int[]{-500,180,320,3000}){
-+     t.x=t.y=x;t.resize(size);
-+     assert t.x>=0 && t.y>=0 && t.width>0 && t.height>40;
-+     assert t.x+t.width<=t.w && t.y+t.height<=t.h;
-+    }
-+   }
-+  }
-+  System.out.println("PASS 240 window bound cases");
-+ }
-+}"""
-+with tempfile.TemporaryDirectory() as tmp:
-+ f=Path(tmp)/'Test.java';f.write_text(java);subprocess.run(['java','-ea',str(f)],check=True)
 --- a/prepare_native.py
 +++ b/prepare_native.py
 @@ -77,7 +77,25 @@
