@@ -1,0 +1,250 @@
+--- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
++++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
+@@ -0,0 +1,167 @@
++package app.morphe.extension.youtube.patches.library;
++
++import android.app.*;
++import android.content.*;
++import android.graphics.*;
++import android.net.Uri;
++import android.os.Bundle;
++import android.provider.Settings;
++import android.view.*;
++import android.widget.*;
++
++final class FloatingVideo implements Application.ActivityLifecycleCallbacks {
++    private static FloatingVideo active;
++    final Activity a;
++    final WindowManager wm;
++    final SharedPreferences prefs;
++    final FrameLayout root, slot;
++    final WindowManager.LayoutParams p;
++    final View video;
++    final ViewGroup parent;
++    final ViewGroup.LayoutParams old;
++    final int index;
++    final float aspect;
++    boolean detached, closed;
++    int bar;
++
++    static void open(Activity a){
++        if(active!=null || a.isDestroyed() || a.isFinishing() || a.isInPictureInPictureMode())return;
++        try {
++            if(!Settings.canDrawOverlays(a)){
++                new AlertDialog.Builder(a).setTitle("다른 앱 위에 표시")
++                    .setMessage("허용 후 영상 재생 중 다시 눌러 주세요.")
++                    .setPositiveButton("권한 설정",(d,i)->{
++                        try {a.startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+a.getPackageName())));}
++                        catch(RuntimeException e){message(a,"기기 설정에서 다른 앱 위에 표시를 허용해 주세요.");}
++                    }).setNegativeButton("취소",null).show();
++                return;
++            }
++            View v=find(a.getWindow().getDecorView(),false);
++            if(v==null){message(a,"재생 중인 영상 화면을 찾지 못했어요. 영상을 펼친 뒤 다시 시도하세요.");return;}
++            active=new FloatingVideo(a,v);
++            active.start();
++        }catch(RuntimeException ex){
++            if(active!=null)active.finish(false);
++            message(a,"플로팅 창 실행 실패 · 시스템 PiP를 사용해 주세요.");
++        }
++    }
++    static void message(Activity a,String text){Toast.makeText(a,text,Toast.LENGTH_LONG).show();}
++    static View find(View v,boolean player){
++        if(!v.isShown() || v.getAlpha()==0)return null;
++        if(v.getId()>0)try{
++            String id=v.getResources().getResourceEntryName(v.getId());
++            if(id.equals("player_view")||id.equals("player_container")||id.equals("player_view_container")||id.equals("watch_player"))player=true;
++        }catch(android.content.res.Resources.NotFoundException ignored){}
++        if(player && v.getWidth()>0 && v.getHeight()>0 &&
++           ((v instanceof SurfaceView && ((SurfaceView)v).getHolder().getSurface().isValid()) ||
++            (v instanceof TextureView && ((TextureView)v).isAvailable())))return v;
++        View best=null;
++        if(v instanceof ViewGroup){
++            ViewGroup g=(ViewGroup)v;
++            for(int i=0;i<g.getChildCount();i++){
++                View candidate=find(g.getChildAt(i),player);
++                if(candidate!=null && (best==null || candidate.getWidth()*candidate.getHeight()>best.getWidth()*best.getHeight()))best=candidate;
++            }
++        }
++        return best;
++    }
++    int dp(int n){return Math.round(n*a.getResources().getDisplayMetrics().density);}
++    FloatingVideo(Activity host,View v){
++        a=host;video=v;parent=(ViewGroup)v.getParent();old=v.getLayoutParams();index=parent.indexOfChild(v);
++        aspect=(float)v.getHeight()/v.getWidth();
++        prefs=a.getSharedPreferences("float11_bounds",0);
++        wm=(WindowManager)a.getApplicationContext().getSystemService(Context.WINDOW_SERVICE);
++        root=new FrameLayout(a);slot=new FrameLayout(a);root.setBackgroundColor(Color.BLACK);
++        p=new WindowManager.LayoutParams(1,1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
++            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.OPAQUE);
++        p.gravity=Gravity.TOP|Gravity.LEFT;
++        bar=dp(40);
++        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-1);lp.topMargin=bar;
++        root.addView(slot,lp);
++        LinearLayout row=new LinearLayout(a);row.setBackgroundColor(0xff202124);
++        root.addView(row,new FrameLayout.LayoutParams(-1,bar));
++        TextView move=label("✥ 이동");row.addView(move,new LinearLayout.LayoutParams(0,-1,1));
++        TextView back=label("복귀");row.addView(back,dp(60),-1);back.setOnClickListener(x->finish(true));
++        TextView close=label("×");close.setTextSize(26);close.setContentDescription("창 닫기");row.addView(close,dp(42),-1);
++        close.setOnClickListener(x->finish(false));
++        TextView corner=label("◢");corner.setBackgroundColor(0x77000000);corner.setContentDescription("크기 조절");
++        root.addView(corner,new FrameLayout.LayoutParams(dp(40),dp(40),Gravity.BOTTOM|Gravity.RIGHT));
++        move.setOnTouchListener(drag(false));corner.setOnTouchListener(drag(true));
++        View touch=new View(a);slot.addView(touch,new FrameLayout.LayoutParams(-1,-1));
++        ScaleGestureDetector scale=new ScaleGestureDetector(a,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
++            public boolean onScale(ScaleGestureDetector d){resize(Math.round(p.width*d.getScaleFactor()));return true;}
++        });
++        scale.setQuickScaleEnabled(false);
++        GestureDetector tap=new GestureDetector(a,new GestureDetector.SimpleOnGestureListener(){
++            public boolean onDown(MotionEvent e){return true;}
++            public boolean onDoubleTap(MotionEvent e){finish(true);return true;}
++        });
++        touch.setOnTouchListener((x,e)->{
++            scale.onTouchEvent(e);
++            if(!scale.isInProgress())tap.onTouchEvent(e);
++            if(e.getActionMasked()==MotionEvent.ACTION_UP)save();
++            return true;
++        });
++    }
++    TextView label(String s){TextView t=new TextView(a);t.setText(s);t.setGravity(Gravity.CENTER);t.setTextColor(Color.WHITE);t.setTextSize(14);return t;}
++    View.OnTouchListener drag(boolean size){
++        return new View.OnTouchListener(){
++            int x,y,w;float sx,sy;
++            public boolean onTouch(View v,MotionEvent e){
++                switch(e.getActionMasked()){
++                    case MotionEvent.ACTION_DOWN:x=p.x;y=p.y;w=p.width;sx=e.getRawX();sy=e.getRawY();break;
++                    case MotionEvent.ACTION_MOVE:
++                        int dx=Math.round(e.getRawX()-sx);
++                        if(!size){p.x=x+dx;p.y=y+Math.round(e.getRawY()-sy);}
++                        resize(size?w+dx:w);break;
++                    case MotionEvent.ACTION_UP:case MotionEvent.ACTION_CANCEL:save();break;
++                }
++                return true;
++            }
++        };
++    }
++    void save(){prefs.edit().putInt("w",p.width).putInt("x",p.x).putInt("y",p.y).apply();}
++    void resize(int width){
++        Point bounds=new Point();wm.getDefaultDisplay().getSize(bounds);
++        int max=Math.max(1,Math.min(bounds.x,(int)((bounds.y-bar)/aspect)));
++        p.width=Math.min(max,Math.max(dp(180),width));p.height=bar+Math.round(aspect*p.width);
++        p.x=Math.max(0,Math.min(bounds.x-p.width,p.x));p.y=Math.max(0,Math.min(bounds.y-p.height,p.y));
++        if(root.isAttachedToWindow())try{wm.updateViewLayout(root,p);}catch(RuntimeException ex){finish(false);}
++    }
++    void start(){
++        p.x=prefs.getInt("x",dp(12));p.y=prefs.getInt("y",dp(12));resize(prefs.getInt("w",dp(320)));
++        wm.addView(root,p);
++        a.getApplication().registerActivityLifecycleCallbacks(this);
++        detached=true;parent.removeView(video);
++        slot.addView(video,0,new FrameLayout.LayoutParams(-1,-1));
++        root.postDelayed(()->{
++            if(closed)return;
++            if(video.getParent()!=slot || !video.isShown() ||
++                (video instanceof SurfaceView && !((SurfaceView)video).getHolder().getSurface().isValid()) ||
++                (video instanceof TextureView && !((TextureView)video).isAvailable())){
++                finish(false);message(a,"영상 연결 실패 · 원래 화면으로 돌아갑니다.");return;
++            }
++            try{if(!a.moveTaskToBack(true))finish(false);}catch(RuntimeException e){finish(false);}
++        },550);
++    }
++    void finish(boolean restore){
++        if(closed)return;
++        closed=true;active=null;
++        a.getApplication().unregisterActivityLifecycleCallbacks(this);
++        try{if(video.getParent()==slot)slot.removeView(video);}catch(RuntimeException ignored){}
++        try{wm.removeViewImmediate(root);}catch(RuntimeException ignored){}
++        if(detached && !a.isDestroyed() && video.getParent()==null)try{
++            parent.addView(video,Math.min(index,parent.getChildCount()),old);
++        }catch(RuntimeException e){message(a,"영상을 다시 열어 주세요.");}
++        if(restore && !a.isDestroyed())try{
++            a.startActivity(new Intent(a,a.getClass()).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP));
++        }catch(RuntimeException e){message(a,"YouTube Library를 다시 열어 주세요.");}
++    }
++    public void onActivityResumed(Activity b){if(b==a)finish(false);}
++    public void onActivityDestroyed(Activity b){if(b==a)finish(false);}
++    public void onActivityCreated(Activity b,Bundle data){}
++    public void onActivityPaused(Activity b){}
++    public void onActivityStarted(Activity b){}
++    public void onActivityStopped(Activity b){}
++    public void onActivitySaveInstanceState(Activity b,Bundle data){}
++}
+--- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/LibraryMenu.java
++++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/LibraryMenu.java
+@@ -38,6 +38,7 @@
+     }
+     public static void enter(Activity a,PictureInPictureParams params){
+         if(a==null||a.isDestroyed()||a.isFinishing()||a.isInPictureInPictureMode())return;
++        if(prefs(a).getBoolean("float11",false)){FloatingVideo.open(a);return;}
+         try{if(a.enterPictureInPictureMode(params))return;}catch(RuntimeException ignored){}
+         try{if(a.enterPictureInPictureMode(new PictureInPictureParams.Builder().build()))return;}catch(RuntimeException ignored){}
+         boolean supported=PictureinPictureButtonPatch.isPipSupported();
+@@ -51,12 +52,14 @@
+         boolean black=prefs(a).getBoolean("black",true);
+         String status=PictureinPictureButtonPatch.isPipSupported()?"지원 기기":"기기 지원 미표시";
+         new AlertDialog.Builder(a,android.R.style.Theme_Material_Dialog_Alert)
+-            .setTitle("설정").setItems(new String[]{"YouTube 설정","Morphe 설정","PiP로 보기","PiP 권한 확인 · "+status,"검정 배경 기본값  "+(black?"켜짐":"꺼짐")},(d,i)->{
++            .setTitle("설정").setItems(new String[]{"YouTube 설정","Morphe 설정","PiP로 보기","PiP 권한 확인 · "+status,"검정 배경 기본값  "+(black?"켜짐":"꺼짐"),"PiP 방식 · "+(prefs(a).getBoolean("float11",false)?"플로팅 창":"시스템"),"플로팅 창 열기 (실험)"},(d,i)->{
+                 switch(i){
+                     case 0:youtube.run();break;
+                     case 1:morphe.run();break;
+                     case 2:view.postDelayed(()->enter(a,new PictureInPictureParams.Builder().build()),250);break;
+                     case 3:permission(a);break;
++                    case 5:prefs(a).edit().putBoolean("float11",!prefs(a).getBoolean("float11",false)).apply();Toast.makeText(a,"PiP 방식 변경됨",Toast.LENGTH_SHORT).show();break;
++                    case 6:view.postDelayed(()->FloatingVideo.open(a),250);break;
+                     case 4:
+                         prefs(a).edit().putBoolean("black",!black).remove("applied").apply();
+                         if(Build.VERSION.SDK_INT>=31){
+--- a/tests/pip10.py
++++ b/tests/pip10.py
+@@ -3,6 +3,7 @@
+ s=next((Path(__file__).resolve().parents[1]/'overlay').rglob('LibraryMenu.java')).read_text()
+ java="""class Test{
+  static int calls,dialogs,success;
++ static boolean floating; static int opened; static Test prefs(Activity a){return new Test();} boolean getBoolean(String k,boolean d){return floating;} static class FloatingVideo{static void open(Activity a){opened++;}}
+  static class Activity{
+  boolean isFinishing(){return false;}boolean isDestroyed(){return false;} boolean isInPictureInPictureMode(){return false;}
+  boolean enterPictureInPictureMode(PictureInPictureParams p){
+@@ -24,6 +25,7 @@
+    assert calls==(success==1?1:2);
+    assert dialogs==(success<=0?1:0);
+  }
++ floating=true;calls=dialogs=0;enter(new Activity(),new PictureInPictureParams());assert opened==1 && calls==0 && dialogs==0;
+  System.out.println("PASS simulated PiP initial success, fallback success, rejection and exception paths");
+  }}
+ """
+--- a/tests/window11.py
++++ b/tests/window11.py
+@@ -0,0 +1,33 @@
++from pathlib import Path
++import tempfile,subprocess
++s=next(Path(__file__).resolve().parents[1].rglob("FloatingVideo.java")).read_text()
++java="""class Test{
++ int bar=40;float aspect;int x,y,width,height;
++ Test wm=this,p=this,root=this;
++ static class Point{int x,y;}
++ int w,h;
++ Test getDefaultDisplay(){return this;}
++ boolean isAttachedToWindow(){return false;}
++ void updateViewLayout(Test r,Test a){}
++ void finish(boolean b){}
++ int dp(int x){return x;}
++ void getSize(Point q){q.x=w;q.y=h;}
++"""+s[s.index('    void resize('):s.index('    void start()')]+"""
++ public static void main(String[] args){
++  Test t=new Test();
++  for(int w:new int[]{800,1024,1280,1920,360}){
++   t.w=w;t.h=w==360?780:480;
++   for(float ratio:new float[]{9f/16,1,16f/9}){
++    t.aspect=ratio;
++    for(int x:new int[]{-800,0,123,5000})for(int size:new int[]{-500,180,320,3000}){
++     t.x=t.y=x;t.resize(size);
++     assert t.x>=0 && t.y>=0 && t.width>0 && t.height>40;
++     assert t.x+t.width<=t.w && t.y+t.height<=t.h;
++    }
++   }
++  }
++  System.out.println("PASS 240 window bound cases");
++ }
++}"""
++with tempfile.TemporaryDirectory() as tmp:
++ f=Path(tmp)/'Test.java';f.write_text(java);subprocess.run(['java','-ea',str(f)],check=True)
