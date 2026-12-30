@@ -1,6 +1,6 @@
 --- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
 +++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,225 @@
 +package app.morphe.extension.youtube.patches.library;
 +
 +import android.app.*;
@@ -24,7 +24,7 @@
 +    final ViewGroup.LayoutParams old;
 +    final int index;
 +    final float aspect;
-+    boolean detached, closed, useSystem;
++    boolean detached, closed, useSystem, notified, returning, paused;
 +    int bar;
 +
 +    static void open(Activity a){
@@ -146,19 +146,47 @@
 +        a.getApplication().registerActivityLifecycleCallbacks(this);
 +        detached=true;parent.removeView(video);
 +        slot.addView(video,0,new FrameLayout.LayoutParams(-1,-1));
-+        message(a,"3초 후 홈으로 이동합니다");
++        // Match the YouTube activity's single-argument PiP state handler.
++        notified=true;
++        a.onPictureInPictureModeChanged(true);
 +        root.postDelayed(()->{
-+            if(closed)return;
++            if(closed || returning || paused)return;
 +            if(video.getParent()!=slot || !video.isShown() ||
 +                (video instanceof SurfaceView && !((SurfaceView)video).getHolder().getSurface().isValid()) ||
 +                (video instanceof TextureView && !((TextureView)video).isAvailable())){
 +                finish(false);message(a,"영상 연결 실패 · 원래 화면으로 돌아갑니다.");return;
 +            }
 +            try{if(!a.moveTaskToBack(true))finish(false);}catch(RuntimeException e){finish(false);}
-+        },3000);
++        },700);
++    }
++    void restoreWhenReady(int tries){
++        if(closed)return;
++        if(tries<=0 || a.isDestroyed() || a.isFinishing()){
++            finish(false);
++            return;
++        }
++        root.postDelayed(()->{
++            if(closed)return;
++            if(!paused && parent.isAttachedToWindow() && parent.isShown() &&
++                parent.getWidth()>0 && parent.getHeight()>0 && a.hasWindowFocus()){
++                finish(false);
++            }else restoreWhenReady(tries-1);
++        },50);
 +    }
 +    void finish(boolean restore){
 +        if(closed)return;
++        if(restore && !a.isDestroyed() && !a.isFinishing() && (paused || !a.hasWindowFocus())){
++            if(returning)return;
++            returning=true;
++            try{
++                a.startActivity(new Intent(a,a.getClass()).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP));
++            }catch(RuntimeException e){
++                returning=false;useSystem=false;
++                message(a,"YouTube Library를 다시 열어 주세요.");return;
++            }
++            restoreWhenReady(50);
++            return;
++        }
 +        closed=true;active=null;
 +        a.getApplication().unregisterActivityLifecycleCallbacks(this);
 +        try{if(video.getParent()==slot)slot.removeView(video);}catch(RuntimeException ignored){}
@@ -166,10 +194,11 @@
 +        if(detached && !a.isDestroyed() && video.getParent()==null)try{
 +            parent.addView(video,Math.min(index,parent.getChildCount()),old);
 +        }catch(RuntimeException e){message(a,"영상을 다시 열어 주세요.");}
++        if(notified && !a.isDestroyed() && !a.isInPictureInPictureMode()){
++            notified=false;
++            try{a.onPictureInPictureModeChanged(false);}catch(RuntimeException ignored){}
++        }
 +        if(useSystem && !a.isDestroyed())systemPip(0);
-+        if(restore && !a.isDestroyed() && !a.hasWindowFocus())try{
-+            a.startActivity(new Intent(a,a.getClass()).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP));
-+        }catch(RuntimeException e){message(a,"YouTube Library를 다시 열어 주세요.");}
 +    }
 +    void systemPip(int attempt){
 +        a.getWindow().getDecorView().postDelayed(()->{
@@ -185,14 +214,63 @@
 +            message(a,"시스템 PiP 권한을 확인해 주세요.");
 +        },250);
 +    }
-+    public void onActivityResumed(Activity b){if(b==a)finish(false);}
++    public void onActivityResumed(Activity b){
++        if(b!=a)return;
++        paused=false;
++        if(!returning){returning=true;restoreWhenReady(50);}
++    }
 +    public void onActivityDestroyed(Activity b){if(b==a)finish(false);}
 +    public void onActivityCreated(Activity b,Bundle data){}
-+    public void onActivityPaused(Activity b){}
++    public void onActivityPaused(Activity b){if(b==a)paused=true;}
 +    public void onActivityStarted(Activity b){}
 +    public void onActivityStopped(Activity b){}
 +    public void onActivitySaveInstanceState(Activity b,Bundle data){}
 +}
+--- a/tests/restore112.py
++++ b/tests/restore112.py
+@@ -0,0 +1,42 @@
++from pathlib import Path
++import tempfile,subprocess
++s=next(Path(__file__).resolve().parents[1].rglob('FloatingVideo.java')).read_text()
++assert s.index('a.onPictureInPictureModeChanged(true)')<s.index('a.moveTaskToBack(true)')
++assert s.index('parent.addView(video')<s.index('a.onPictureInPictureModeChanged(false)')
++body=s[s.index('    void restoreWhenReady'):s.index('    void systemPip(')]
++java="""class Test{
++    Test a=this,parent=this,video=this,wm=this,slot=this,root=this,active=this;
++    boolean closed,returning,paused=true,useSystem,notified=true,detached=true,ready,dead,pip,attached=true;
++    int starts,ends,moves,index,old;
++    Runnable task;
++    boolean isDestroyed(){return dead;} boolean isFinishing(){return false;}
++    boolean isInPictureInPictureMode(){return pip;} boolean isShown(){return ready;}
++    boolean isAttachedToWindow(){return true;} boolean hasWindowFocus(){return ready;}
++    int getWidth(){return 640;}int getHeight(){return 360;}
++    void postDelayed(Runnable r,int ms){task=r;}
++    void startActivity(Intent i){starts++;}
++    void systemPip(int n){} void message(Test t,String s){}
++    Test getApplication(){return this;}void unregisterActivityLifecycleCallbacks(Test t){}
++    void removeView(Test v){attached=false;}void removeViewImmediate(Test r){}
++    Test getParent(){return attached?slot:null;}int getChildCount(){return 1;}
++    void addView(Test v,int i,int j){moves++;}
++    void onPictureInPictureModeChanged(boolean b){assert !b; assert moves==1;ends++;}
++    static class Intent{
++       static int FLAG_ACTIVITY_REORDER_TO_FRONT=1,FLAG_ACTIVITY_SINGLE_TOP=2;
++       Intent(Test t,Class<?> c){} Intent addFlags(int x){return this;}
++    }
++"""+body+"""
++    public static void main(String[] args){
++       Test t=new Test();t.finish(true);t.finish(true);t.task.run();
++       assert t.starts==1 && t.attached && !t.closed;
++       t.paused=false;t.task.run();assert !t.closed;t.ready=true;t.task.run();
++       t.finish(false);assert t.closed && t.moves==1 && t.ends==1;
++       t=new Test();t.finish(true);for(int i=0;i<50;i++)t.task.run();
++       assert t.closed && t.ends==1;
++       t=new Test();t.dead=true;t.finish(false);assert t.moves==0 && t.ends==0;
++       t=new Test();t.pip=true;t.finish(false);assert t.ends==0;
++       System.out.println("PASS return readiness, duplicate, timeout, destroyed, real PiP");
++    }
++}"""
++with tempfile.TemporaryDirectory() as tmp:
++ f=Path(tmp)/'Test.java';f.write_text(java);subprocess.run(['java','-ea',str(f)],check=True)
 --- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/LibraryMenu.java
 +++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/LibraryMenu.java
 @@ -36,8 +36,16 @@
