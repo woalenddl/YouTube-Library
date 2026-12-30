@@ -39,15 +39,18 @@ jobs:
           prev=data.get('upstream_version')
           if prev is None and base=='0.10.0': prev='2.8.0'
           newer=parse(sys.argv[1])>parse(prev)
+          initial=base=='0.10.0' and sys.argv[1]=='2.8.0'
           print('base='+base)
-          print(f'version={major}.{minor}.{patch+1}')
-          print('release='+str(newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
-          print('skip='+str(not newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
+          print('version=0.11.0' if initial else f'version={major}.{minor}.{patch+1}')
+          print('release='+str(initial or newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
+          print('skip='+str(not initial and not newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
           PY
           grep -qx skip=true "$GITHUB_OUTPUT" && exit 0
           gh release download v0.10.0 -R "$GITHUB_REPOSITORY" -p '*source.zip' -O profile.zip
           echo 'e7ea53d5fbed1aae2244c9500de65effdea4a94e56be4846349eb7b59a1c162c  profile.zip' | sha256sum -c -
           unzip -q profile.zip -d profile
+          gh api "repos/$GITHUB_REPOSITORY/contents/profiles/floating-window.patch?ref=$GITHUB_SHA" --jq .content | base64 -d > floating.patch
+          patch --batch -d profile -p1 --fuzz=0 < floating.patch
           echo ready=yes >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.source.outputs.ready
@@ -80,7 +83,7 @@ jobs:
           PY
           grep -F 'version = "21.35.448"' upstream/patches/src/main/kotlin/app/morphe/patches/youtube/shared/Constants.kt
           python3 profile/prepare_native.py upstream
-          for t in pip10 modes transitions shortcut09; do python3 "profile/tests/$t.py"; done
+          for t in window11 pip10 modes transitions shortcut09; do python3 "profile/tests/$t.py"; done
           cd upstream
           git archive --prefix="morphe-patches-$(git rev-parse HEAD)/" --format=tar.gz HEAD > ../profile/upstream-source.tar.gz
           git rev-parse HEAD > ../upstream-commit.txt
@@ -106,7 +109,7 @@ jobs:
               assert d.startswith(b'dex\n') and all(x in d for x in [b'NativeLibraryPatchKt',b'21.35.448',b'YouTube Library native'])
               e=z.read('extensions/youtube.mpe')
               assert e.startswith(b'dex\n')
-              for x in 'NativeLibraryWidget guardSearchBody shuffleClick LibraryMenu enterPictureInPictureMode offerGuestVisitor'.split():
+              for x in 'FloatingVideo float11_bounds NativeLibraryWidget guardSearchBody shuffleClick LibraryMenu enterPictureInPictureMode offerGuestVisitor'.split():
                   assert x.encode() in e,x
               for x in ['layout/native_library_widget','xml/library_square','xml/library_wide','xml/native_library_widget_info']:
                   assert z.read('nativelibrary/'+x+'.xml')
@@ -148,13 +151,13 @@ jobs:
           test "$(jq -r .version live.json)" = "$BASE"
           test "$(gh api repos/MorpheApp/morphe-patches/releases/latest --jq .tag_name)" = "$TAG"
           name="YouTube-Library-Native-v$VER"
-          notes="Morphe $TAG · YouTube 21.35.448 · automated build and simulation checks only. APK and device untested."
+          notes="Morphe $TAG · YouTube 21.35.448 · 설정 → 플로팅 창 열기 (실험). 기본값은 시스템 PiP입니다. 실기기 미검증."
           if ! gh release view "v$VER" >/dev/null 2>&1; then
             gh release create "v$VER" --draft --target "$GITHUB_SHA" --title "$name" --notes "$notes" dist/"$name.mpp" dist/"$name-source.zip" dist/SHA256SUMS
           fi
           gh release view "v$VER" --json body --jq .body | grep -Fq "Morphe $TAG ·"
           mkdir verify
-          gh release download "v$VER" -D verify
+          gh release download "v$VER" -D verify -p "*"
           (cd verify && sha256sum -c SHA256SUMS && unzip -tq "$name.mpp" && unzip -tq "$name-source.zip")
           if [[ "$(gh release view "v$VER" --json isDraft --jq .isDraft)" == true ]]; then
             cmp dist/SHA256SUMS verify/SHA256SUMS
