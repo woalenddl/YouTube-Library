@@ -1,8 +1,8 @@
 {
-  "download_url": "https://github.com/woalenddl/YouTube-Library/releases/download/v0.11.1/YouTube-Library-Native-v0.11.1.mpp",
+  "download_url": "https://github.com/woalenddl/YouTube-Library/releases/download/v0.11.2/YouTube-Library-Native-v0.11.2.mpp",
   "signature_download_url": "",
-  "version": "0.11.1",
-  "created_at": "2026-12-30T16:59:51Z",
-  "description": "Morphe v2.8.0 · YouTube 21.35.448 · 플레이어 PiP 버튼으로 플로팅 창 열기, 길게 눌러 시스템 PiP. 검은 화면 대응 실험판. 실기기 미검증.",
+  "version": "0.11.2",
+  "created_at": "2026-12-30T17:13:35Z",
+  "description": "Morphe v2.8.0 · YouTube 21.35.448 · 플레이어 PiP 버튼으로 플로팅 창 열기, 길게 눌러 시스템 PiP. 백그라운드 전환 및 복귀 시점 조정 실험판. 실기기 미검증.",
   "upstream_version": "2.8.0"
 }
