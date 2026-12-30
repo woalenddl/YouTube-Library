@@ -39,9 +39,9 @@ jobs:
           prev=data.get('upstream_version')
           if prev is None and base=='0.10.0': prev='2.8.0'
           newer=parse(sys.argv[1])>parse(prev)
-          initial=base=='0.10.0' and sys.argv[1]=='2.8.0'
+          initial=base=='0.11.0' and sys.argv[1]=='2.8.0'
           print('base='+base)
-          print('version=0.11.0' if initial else f'version={major}.{minor}.{patch+1}')
+          print('version=0.11.1' if initial else f'version={major}.{minor}.{patch+1}')
           print('release='+str(initial or newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
           print('skip='+str(not initial and not newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
           PY
@@ -109,7 +109,7 @@ jobs:
               assert d.startswith(b'dex\n') and all(x in d for x in [b'NativeLibraryPatchKt',b'21.35.448',b'YouTube Library native'])
               e=z.read('extensions/youtube.mpe')
               assert e.startswith(b'dex\n')
-              for x in 'FloatingVideo float11_bounds NativeLibraryWidget guardSearchBody shuffleClick LibraryMenu enterPictureInPictureMode offerGuestVisitor'.split():
+              for x in 'FloatingVideo playerWindow float11_bounds NativeLibraryWidget guardSearchBody shuffleClick LibraryMenu enterPictureInPictureMode offerGuestVisitor'.split():
                   assert x.encode() in e,x
               for x in ['layout/native_library_widget','xml/library_square','xml/library_wide','xml/native_library_widget_info']:
                   assert z.read('nativelibrary/'+x+'.xml')
@@ -151,7 +151,7 @@ jobs:
           test "$(jq -r .version live.json)" = "$BASE"
           test "$(gh api repos/MorpheApp/morphe-patches/releases/latest --jq .tag_name)" = "$TAG"
           name="YouTube-Library-Native-v$VER"
-          notes="Morphe $TAG · YouTube 21.35.448 · 설정 → 플로팅 창 열기 (실험). 기본값은 시스템 PiP입니다. 실기기 미검증."
+          notes="Morphe $TAG · YouTube 21.35.448 · 플레이어 PiP 버튼으로 플로팅 창 열기, 길게 눌러 시스템 PiP. 검은 화면 대응 실험판. 실기기 미검증."
           if ! gh release view "v$VER" >/dev/null 2>&1; then
             gh release create "v$VER" --draft --target "$GITHUB_SHA" --title "$name" --notes "$notes" dist/"$name.mpp" dist/"$name-source.zip" dist/SHA256SUMS
           fi
