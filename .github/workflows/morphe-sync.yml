@@ -39,9 +39,9 @@ jobs:
           prev=data.get('upstream_version')
           if prev is None and base=='0.10.0': prev='2.8.0'
           newer=parse(sys.argv[1])>parse(prev)
-          initial=base=='0.11.1' and sys.argv[1]=='2.8.0'
+          initial=base=='0.11.2' and sys.argv[1]=='2.8.0'
           print('base='+base)
-          print('version=0.11.2' if initial else f'version={major}.{minor}.{patch+1}')
+          print('version=0.11.3' if initial else f'version={major}.{minor}.{patch+1}')
           print('release='+str(initial or newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
           print('skip='+str(not initial and not newer and os.environ['GITHUB_EVENT_NAME']=='schedule').lower())
           PY
@@ -83,7 +83,7 @@ jobs:
           PY
           grep -F 'version = "21.35.448"' upstream/patches/src/main/kotlin/app/morphe/patches/youtube/shared/Constants.kt
           python3 profile/prepare_native.py upstream
-          for t in restore112 window11 pip10 modes transitions shortcut09; do python3 "profile/tests/$t.py"; done
+          for t in ui113 restore112 window11 pip10 modes transitions shortcut09; do python3 "profile/tests/$t.py"; done
           cd upstream
           git archive --prefix="morphe-patches-$(git rev-parse HEAD)/" --format=tar.gz HEAD > ../profile/upstream-source.tar.gz
           git rev-parse HEAD > ../upstream-commit.txt
@@ -151,7 +151,7 @@ jobs:
           test "$(jq -r .version live.json)" = "$BASE"
           test "$(gh api repos/MorpheApp/morphe-patches/releases/latest --jq .tag_name)" = "$TAG"
           name="YouTube-Library-Native-v$VER"
-          notes="Morphe $TAG · YouTube 21.35.448 · 플레이어 PiP 버튼으로 플로팅 창 열기, 길게 눌러 시스템 PiP. 백그라운드 전환 및 복귀 시점 조정 실험판. 실기기 미검증."
+          notes="Morphe $TAG · YouTube 21.35.448 · 플레이어 PiP 버튼으로 플로팅 창 열기, 길게 눌러 시스템 PiP. 플로팅 창 자동 숨김 버튼 및 길게 눌러 영상 진단. 백그라운드 영상 멈춤 조사 중. 실기기 미검증."
           if ! gh release view "v$VER" >/dev/null 2>&1; then
             gh release create "v$VER" --draft --target "$GITHUB_SHA" --title "$name" --notes "$notes" dist/"$name.mpp" dist/"$name-source.zip" dist/SHA256SUMS
           fi
