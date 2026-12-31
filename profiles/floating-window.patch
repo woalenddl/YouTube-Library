@@ -1,6 +1,38 @@
+--- a/overlay/patches/src/main/kotlin/app/morphe/patches/youtube/misc/library/NativeLibraryPatch.kt
++++ b/overlay/patches/src/main/kotlin/app/morphe/patches/youtube/misc/library/NativeLibraryPatch.kt
+@@ -114,6 +114,29 @@
+         YouTubeActivityOnCreateFingerprint.method.addInstruction(
+             0, "invoke-static { p0 }, $EXT->attachActivity(Landroid/app/Activity;)V")
+         // The original 21.35.448 controller was identified by its native enter/exit log markers.
++        // Media3 21.35.448: clearVideoSurface and setVideoSurface(null).
++        // Never intercept surfaceDestroyed, release or a replacement output.
++        val media = mutableClassDefBy(classDefBy("Ldmo;"))
++        check(media.fields.any { it.name == "z" && it.type == "Ljava/lang/Object;" })
++        for (setter in listOf(false, true)) {
++            val target = media.methods.single {
++                it.name == (if (setter) "J" else "D") && it.returnType == "V" &&
++                    it.parameterTypes.map { t -> t.toString() } ==
++                    (if (setter) listOf("Landroid/view/Surface;") else emptyList<String>())
++            }
++            val next = if (setter) "move-object/from16 t1, p1" else "const/4 t1, 0x0"
++            target.addInstructionsAtControlFlowLabel(0, """
++                move-object/from16 t0, p0
++                iget-object t0, t0, Ldmo;->z:Ljava/lang/Object;
++                $next
++                invoke-static {t0, t1}, $EXT->retainFloatingOutput(Ljava/lang/Object;Landroid/view/Surface;)Z
++                move-result t0
++                if-eqz t0, :normal_output
++                return-void
++                :normal_output
++                nop
++            """)
++        }
+         val native = mutableClassDefBy(classDefBy(NATIVE))
+         fun method(name: String, params: List<String>, ret: String) =
+             native.methods.single { it.name == name && it.parameterTypes.map { p -> p.toString() } == params && it.returnType == ret }
 --- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
 +++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,344 @@
 +package app.morphe.extension.youtube.patches.library;
 +
 +import android.app.*;
@@ -13,7 +45,27 @@
 +import android.widget.*;
 +
 +final class FloatingVideo implements Application.ActivityLifecycleCallbacks {
-+    private static FloatingVideo active;
++    private static volatile FloatingVideo active;
++    private volatile Surface boundOutput;
++    private volatile boolean retained;
++    static boolean retain(Object previous,Surface next){
++        FloatingVideo f=active;
++        if(f==null || previous==null || next!=null)return false;
++        Surface out=f.boundOutput;
++        if(previous!=out || !out.isValid())return false;
++        if(active!=f || f.boundOutput!=out)return false;
++        f.retained=true;
++        return true;
++    }
++    final SurfaceHolder.Callback resetOutput=new SurfaceHolder.Callback(){
++        public void surfaceCreated(SurfaceHolder h){}
++        public void surfaceChanged(SurfaceHolder h,int format,int w,int height){}
++        public void surfaceDestroyed(SurfaceHolder h){boundOutput=null;h.removeCallback(this);}
++    };
++    void clearOutput(){
++        boundOutput=null;
++        if(video instanceof SurfaceView)((SurfaceView)video).getHolder().removeCallback(resetOutput);
++    }
 +    final Activity a;
 +    final WindowManager wm;
 +    final SharedPreferences prefs;
@@ -179,7 +231,7 @@
 +        if(closed)return;
 +        long end=position();
 +        String clock=start<0||end<0?"시간 미확인":end>start?"시간 진행":"시간 정지";
-+        diagnostic.setText((video instanceof SurfaceView?"S":"T")+" · "+clock+" · "+result);
++        diagnostic.setText((video instanceof SurfaceView?(retained?"S+":"S"):"T")+" · "+clock+" · "+result);
 +        root.postDelayed(()->{diagnostic.setVisibility(View.GONE);inspecting=false;},6500);
 +    }
 +    void sample(int round,long start,int previous,boolean changed){
@@ -249,6 +301,11 @@
 +                (video instanceof TextureView && !((TextureView)video).isAvailable())){
 +                finish(false);message(a,"영상 연결 실패 · 원래 화면으로 돌아갑니다.");return;
 +            }
++            if(video instanceof SurfaceView){
++                Surface out=((SurfaceView)video).getHolder().getSurface();
++                ((SurfaceView)video).getHolder().addCallback(resetOutput);
++                boundOutput=out;
++            }
 +            try{if(!a.moveTaskToBack(true))finish(false);}catch(RuntimeException e){finish(false);}
 +        },700);
 +    }
@@ -268,6 +325,7 @@
 +    }
 +    void finish(boolean restore){
 +        if(closed)return;
++        clearOutput();
 +        if(restore && !a.isDestroyed() && !a.isFinishing() && (paused || !a.hasWindowFocus())){
 +            if(returning)return;
 +            returning=true;
@@ -319,6 +377,53 @@
 +    public void onActivityStopped(Activity b){}
 +    public void onActivitySaveInstanceState(Activity b,Bundle data){}
 +}
+--- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/NativeLibrary.java
++++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/NativeLibrary.java
+@@ -28,6 +28,9 @@
+ /** Native YouTube controls and native incognito only. No separate player/activity or WebView. */
+ public final class NativeLibrary {
+     private NativeLibrary() {}
++    public static boolean retainFloatingOutput(Object previous, android.view.Surface next) {
++        return FloatingVideo.retain(previous,next);
++    }
+     public static boolean isPatchIncluded() { return false; }
+ 
+     public interface IncognitoController {
+--- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/LibraryMenu.java
++++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/LibraryMenu.java
+@@ -36,8 +36,16 @@
+             catch(RuntimeException missing){Toast.makeText(a,"기기 설정에서 특별한 앱 접근 → PIP를 확인하세요.",Toast.LENGTH_LONG).show();}
+         }
+     }
++    public static void playerWindow(boolean system){
++        Activity a=current.get();
++        if(a==null || a.isFinishing() || a.isDestroyed() || a.isInPictureInPictureMode())return;
++        if(!system){FloatingVideo.open(a);return;}
++        try{if(a.enterPictureInPictureMode(new PictureInPictureParams.Builder().build()))return;}catch(RuntimeException ignored){}
++        Toast.makeText(a,"시스템 PiP를 열 수 없어요.",Toast.LENGTH_SHORT).show();
++    }
+     public static void enter(Activity a,PictureInPictureParams params){
+         if(a==null||a.isDestroyed()||a.isFinishing()||a.isInPictureInPictureMode())return;
++        if(prefs(a).getBoolean("float11",false)){FloatingVideo.open(a);return;}
+         try{if(a.enterPictureInPictureMode(params))return;}catch(RuntimeException ignored){}
+         try{if(a.enterPictureInPictureMode(new PictureInPictureParams.Builder().build()))return;}catch(RuntimeException ignored){}
+         boolean supported=PictureinPictureButtonPatch.isPipSupported();
+@@ -51,12 +59,14 @@
+         boolean black=prefs(a).getBoolean("black",true);
+         String status=PictureinPictureButtonPatch.isPipSupported()?"지원 기기":"기기 지원 미표시";
+         new AlertDialog.Builder(a,android.R.style.Theme_Material_Dialog_Alert)
+-            .setTitle("설정").setItems(new String[]{"YouTube 설정","Morphe 설정","PiP로 보기","PiP 권한 확인 · "+status,"검정 배경 기본값  "+(black?"켜짐":"꺼짐")},(d,i)->{
++            .setTitle("설정").setItems(new String[]{"YouTube 설정","Morphe 설정","PiP로 보기","PiP 권한 확인 · "+status,"검정 배경 기본값  "+(black?"켜짐":"꺼짐"),"PiP 방식 · "+(prefs(a).getBoolean("float11",false)?"플로팅 창":"시스템"),"플로팅 창 열기 (실험)"},(d,i)->{
+                 switch(i){
+                     case 0:youtube.run();break;
+                     case 1:morphe.run();break;
+                     case 2:view.postDelayed(()->enter(a,new PictureInPictureParams.Builder().build()),250);break;
+                     case 3:permission(a);break;
++                    case 5:prefs(a).edit().putBoolean("float11",!prefs(a).getBoolean("float11",false)).apply();Toast.makeText(a,"PiP 방식 변경됨",Toast.LENGTH_SHORT).show();break;
++                    case 6:view.postDelayed(()->FloatingVideo.open(a),250);break;
+                     case 4:
+                         prefs(a).edit().putBoolean("black",!black).remove("applied").apply();
+                         if(Build.VERSION.SDK_INT>=31){
 --- a/tests/ui113.py
 +++ b/tests/ui113.py
 @@ -0,0 +1,21 @@
@@ -399,7 +504,7 @@
 +    int getWidth(){return 640;}int getHeight(){return 360;}
 +    void postDelayed(Runnable r,int ms){task=r;}
 +    void startActivity(Intent i){starts++;}
-+    void systemPip(int n){} void message(Test t,String s){}
++    void clearOutput(){} void systemPip(int n){} void message(Test t,String s){}
 +    Test getApplication(){return this;}void unregisterActivityLifecycleCallbacks(Test t){}
 +    void removeView(Test v){attached=false;}void removeViewImmediate(Test r){}
 +    Test getParent(){return attached?slot:null;}int getChildCount(){return 1;}
@@ -424,41 +529,6 @@
 +}"""
 +with tempfile.TemporaryDirectory() as tmp:
 + f=Path(tmp)/'Test.java';f.write_text(java);subprocess.run(['java','-ea',str(f)],check=True)
---- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/LibraryMenu.java
-+++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/LibraryMenu.java
-@@ -36,8 +36,16 @@
-             catch(RuntimeException missing){Toast.makeText(a,"기기 설정에서 특별한 앱 접근 → PIP를 확인하세요.",Toast.LENGTH_LONG).show();}
-         }
-     }
-+    public static void playerWindow(boolean system){
-+        Activity a=current.get();
-+        if(a==null || a.isFinishing() || a.isDestroyed() || a.isInPictureInPictureMode())return;
-+        if(!system){FloatingVideo.open(a);return;}
-+        try{if(a.enterPictureInPictureMode(new PictureInPictureParams.Builder().build()))return;}catch(RuntimeException ignored){}
-+        Toast.makeText(a,"시스템 PiP를 열 수 없어요.",Toast.LENGTH_SHORT).show();
-+    }
-     public static void enter(Activity a,PictureInPictureParams params){
-         if(a==null||a.isDestroyed()||a.isFinishing()||a.isInPictureInPictureMode())return;
-+        if(prefs(a).getBoolean("float11",false)){FloatingVideo.open(a);return;}
-         try{if(a.enterPictureInPictureMode(params))return;}catch(RuntimeException ignored){}
-         try{if(a.enterPictureInPictureMode(new PictureInPictureParams.Builder().build()))return;}catch(RuntimeException ignored){}
-         boolean supported=PictureinPictureButtonPatch.isPipSupported();
-@@ -51,12 +59,14 @@
-         boolean black=prefs(a).getBoolean("black",true);
-         String status=PictureinPictureButtonPatch.isPipSupported()?"지원 기기":"기기 지원 미표시";
-         new AlertDialog.Builder(a,android.R.style.Theme_Material_Dialog_Alert)
--            .setTitle("설정").setItems(new String[]{"YouTube 설정","Morphe 설정","PiP로 보기","PiP 권한 확인 · "+status,"검정 배경 기본값  "+(black?"켜짐":"꺼짐")},(d,i)->{
-+            .setTitle("설정").setItems(new String[]{"YouTube 설정","Morphe 설정","PiP로 보기","PiP 권한 확인 · "+status,"검정 배경 기본값  "+(black?"켜짐":"꺼짐"),"PiP 방식 · "+(prefs(a).getBoolean("float11",false)?"플로팅 창":"시스템"),"플로팅 창 열기 (실험)"},(d,i)->{
-                 switch(i){
-                     case 0:youtube.run();break;
-                     case 1:morphe.run();break;
-                     case 2:view.postDelayed(()->enter(a,new PictureInPictureParams.Builder().build()),250);break;
-                     case 3:permission(a);break;
-+                    case 5:prefs(a).edit().putBoolean("float11",!prefs(a).getBoolean("float11",false)).apply();Toast.makeText(a,"PiP 방식 변경됨",Toast.LENGTH_SHORT).show();break;
-+                    case 6:view.postDelayed(()->FloatingVideo.open(a),250);break;
-                     case 4:
-                         prefs(a).edit().putBoolean("black",!black).remove("applied").apply();
-                         if(Build.VERSION.SDK_INT>=31){
 --- a/tests/pip10.py
 +++ b/tests/pip10.py
 @@ -3,6 +3,7 @@
@@ -477,6 +547,34 @@
   System.out.println("PASS simulated PiP initial success, fallback success, rejection and exception paths");
   }}
  """
+--- a/tests/output114.py
++++ b/tests/output114.py
+@@ -0,0 +1,25 @@
++from pathlib import Path
++import tempfile,subprocess
++s=next(Path(__file__).resolve().parents[1].rglob('FloatingVideo.java')).read_text()
++body=s[s.index('    private static volatile FloatingVideo active;'):s.index('    final SurfaceHolder.Callback')]
++java="""class FloatingVideo{
++ static class Surface {boolean valid=true;boolean isValid(){return valid;}}
++"""+body+"""
++ public static void main(String[] args){
++  Surface a=new Surface(),b=new Surface();
++  assert !retain(a,null);
++  active=new FloatingVideo();
++  assert !retain(a,null);
++  active.boundOutput=a;
++  assert !retain(null,null);
++  assert !retain(a,b);
++  assert !retain(b,null);
++  a.valid=false;assert !retain(a,null);a.valid=true;
++  assert !active.retained;
++  assert retain(a,null) && active.retained;
++  active.boundOutput=null;assert !retain(a,null);
++  System.out.println("PASS active matched output only; replacement, invalid, detached and unrelated surfaces ignored");
++ }
++}"""
++with tempfile.TemporaryDirectory() as tmp:
++ f=Path(tmp)/'FloatingVideo.java';f.write_text(java);subprocess.run(['java','-ea',str(f)],check=True)
 --- a/prepare_native.py
 +++ b/prepare_native.py
 @@ -77,7 +77,25 @@
