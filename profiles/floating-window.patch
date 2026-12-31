@@ -1,9 +1,48 @@
 --- a/overlay/patches/src/main/kotlin/app/morphe/patches/youtube/misc/library/NativeLibraryPatch.kt
 +++ b/overlay/patches/src/main/kotlin/app/morphe/patches/youtube/misc/library/NativeLibraryPatch.kt
-@@ -114,6 +114,29 @@
+@@ -114,6 +114,68 @@
          YouTubeActivityOnCreateFingerprint.method.addInstruction(
              0, "invoke-static { p0 }, $EXT->attachActivity(Landroid/app/Activity;)V")
          // The original 21.35.448 controller was identified by its native enter/exit log markers.
++        // Store only the app's own active platform media session. Original calls remain intact.
++        val sessionMethod = mutableClassDefBy(classDefBy("Lfh;")).methods.single {
++            it.name == "f" && it.parameterTypes.map { t -> t.toString() } == listOf("Z") && it.returnType == "V"
++        }
++        val activation = sessionMethod.implementation!!.instructions.elementAt(2)
++        check((activation as com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction).reference.toString() ==
++            "Landroid/media/session/MediaSession;->setActive(Z)V")
++        val registers = activation as com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
++        sessionMethod.addInstruction(3, "invoke-static {v${registers.registerC}, v${registers.registerD}}, $EXT->librarySession(Landroid/media/session/MediaSession;Z)V")
++
++        // 21.35.448 MediaView: only defer detachMediaView(null) for the exact visible overlay.
++        val mediaOwner = mutableClassDefBy(classDefBy("Lanwx;"))
++        val mediaView = mediaOwner.methods.single {
++            it.name == "K" && it.parameterTypes.map { t -> t.toString() } == listOf("Laoip;") && it.returnType == "V"
++        }
++        check(mediaView.implementation!!.registerCount == 7 && mediaView.implementation!!.instructions.first().opcode == Opcode.MONITOR_ENTER)
++        val binding = "Lapp/morphe/extension/youtube/patches/library/NativeLibrary\$MediaBinding;"
++        mediaOwner.addPatchInterface(binding,"patch_libraryDetach", """
++            iget-object v0, p0, Lanwx;->h:Lanwk;
++            iget-object v0, v0, Lanwk;->k:Laoip;
++            if-ne v0, p1, :done
++            const/4 v0, 0x0
++            invoke-virtual {p0, v0}, Lanwx;->K(Laoip;)V
++            :done
++            return-void
++        """)
++        mediaView.addInstructions(0, """
++            iget-object v0, p0, Lanwx;->t:Lanxo;
++            if-eqz v0, :stock
++            iget-object v0, v0, Lanxo;->k:Landroid/view/Surface;
++            iget-object v1, p0, Lanwx;->h:Lanwk;
++            iget-object v1, v1, Lanwk;->k:Laoip;
++            invoke-static {p0, v0, v1, p1}, $EXT->keepMediaView(Ljava/lang/Object;Landroid/view/Surface;Ljava/lang/Object;Ljava/lang/Object;)Z
++            move-result v0
++            if-eqz v0, :stock
++            return-void
++            :stock
++            nop
++        """)
 +        // Media3 21.35.448: clearVideoSurface and setVideoSurface(null).
 +        // Never intercept surfaceDestroyed, release or a replacement output.
 +        val media = mutableClassDefBy(classDefBy("Ldmo;"))
@@ -32,10 +71,14 @@
              native.methods.single { it.name == name && it.parameterTypes.map { p -> p.toString() } == params && it.returnType == ret }
 --- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
 +++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/FloatingVideo.java
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,483 @@
 +package app.morphe.extension.youtube.patches.library;
 +
 +import android.app.*;
++import android.media.session.MediaController;
++import android.media.session.MediaSession;
++import android.media.session.PlaybackState;
++import java.lang.ref.WeakReference;
 +import android.content.*;
 +import android.graphics.*;
 +import android.net.Uri;
@@ -57,13 +100,112 @@
 +        f.retained=true;
 +        return true;
 +    }
++    private volatile boolean held;
++    private NativeLibrary.MediaBinding owner;
++    private Object original;
++    private android.os.Handler origin;
++    static boolean keep(Object player,Surface output,Object current,Object next){
++        FloatingVideo f=active;
++        if(f==null)return false;
++        synchronized(f){
++            if(next!=null){
++                if(player==f.owner){f.owner=null;f.original=null;f.origin=null;}
++                return false;
++            }
++            if(f!=active || output==null || output!=f.boundOutput || !output.isValid() || current==null ||
++                    !(player instanceof NativeLibrary.MediaBinding) || (f.owner!=null && f.owner!=player))return false;
++            android.os.Looper loop=android.os.Looper.myLooper();
++            if(loop==null)return false;
++            f.origin=new android.os.Handler(loop);
++            f.owner=(NativeLibrary.MediaBinding)player;
++            f.original=current;
++            f.held=true;
++            return true;
++        }
++    }
++    synchronized void releaseBinding(){
++        boundOutput=null;
++        NativeLibrary.MediaBinding binding=owner;
++        Object previous=original;
++        android.os.Handler h=origin;
++        owner=null;original=null;origin=null;
++        if(binding!=null && h!=null && (paused || a.isFinishing() || a.isDestroyed())){
++            h.post(()->{
++                if(active!=null || !paused && !a.isFinishing() && !a.isDestroyed())return;
++                try{binding.patch_libraryDetach(previous);}catch(RuntimeException ignored){}
++            });
++        }
++    }
++    static volatile WeakReference<MediaSession> session=new WeakReference<>(null);
++    static void sessionChanged(MediaSession s,boolean enabled){
++        if(enabled || session.get()==s)session=new WeakReference<>(enabled?s:null);
++    }
++    MediaController controller(){
++        MediaSession s=session.get();
++        MediaController m=s!=null && s.isActive()?s.getController():a.getMediaController();
++        return m!=null && a.getPackageName().equals(m.getPackageName())?m:null;
++    }
++    View center;
++    boolean playing=true;
++    void transport(int id){
++        visible(true);
++        try{
++            MediaController m=controller();
++            PlaybackState state=m==null?null:m.getPlaybackState();
++            if(state!=null){
++                long actions=state.getActions();
++                MediaController.TransportControls t=m.getTransportControls();
++                if(id==4 && (actions & PlaybackState.ACTION_SKIP_TO_PREVIOUS)!=0){t.skipToPrevious();return;}
++                if(id==6 && (actions & PlaybackState.ACTION_SKIP_TO_NEXT)!=0){t.skipToNext();return;}
++                if(id==5){
++                    boolean run=running(state);
++                    if(run && (actions & PlaybackState.ACTION_PAUSE)!=0){t.pause();return;}
++                    if(!run && (actions & PlaybackState.ACTION_PLAY)!=0){t.play();return;}
++                    if((actions & PlaybackState.ACTION_PLAY_PAUSE)!=0){
++                        if(m.dispatchMediaButtonEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))){
++                            m.dispatchMediaButtonEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));return;
++                        }
++                    }
++                }
++            }
++            String base="player_control_"+(id==4?"previous":id==6?"next":"play_pause_replay")+"_button";
++            for(String name:new String[]{base+"_touch_area",base,"player_control_play_pause_button"}){
++                if(id!=5 && name.equals("player_control_play_pause_button"))continue;
++                int res=a.getResources().getIdentifier(name,"id",a.getPackageName());
++                View target=res==0?null:a.findViewById(res);
++                if(target!=null && target.isEnabled() && target.hasOnClickListeners() && target.performClick())return;
++            }
++            if(id!=5){
++                a.sendBroadcast(new Intent("com.google.android.youtube.action.pip."+(id==4?"prev":"next")).setPackage(a.getPackageName()));
++                return;
++            }
++        }catch(RuntimeException ignored){}
++        message(a,"현재 영상에서 사용할 수 없는 기능입니다.");
++    }
++    static boolean running(PlaybackState s){
++        return s.getState()==PlaybackState.STATE_PLAYING || s.getState()==PlaybackState.STATE_BUFFERING ||
++            s.getState()==PlaybackState.STATE_FAST_FORWARDING || s.getState()==PlaybackState.STATE_REWINDING;
++    }
++    final Runnable updateButtons=new Runnable(){
++        public void run(){
++            if(closed || controls.getVisibility()!=View.VISIBLE)return;
++            try{
++                MediaController m=controller();
++                PlaybackState state=m==null?null:m.getPlaybackState();
++                if(state!=null)playing=running(state);
++                center.setContentDescription(playing?"일시정지":"재생");
++                center.invalidate();
++            }catch(RuntimeException ignored){}
++            controls.postDelayed(this,350);
++        }
++    };
 +    final SurfaceHolder.Callback resetOutput=new SurfaceHolder.Callback(){
 +        public void surfaceCreated(SurfaceHolder h){}
 +        public void surfaceChanged(SurfaceHolder h,int format,int w,int height){}
-+        public void surfaceDestroyed(SurfaceHolder h){boundOutput=null;h.removeCallback(this);}
++        public void surfaceDestroyed(SurfaceHolder h){releaseBinding();h.removeCallback(this);}
 +    };
 +    void clearOutput(){
-+        boundOutput=null;
++        releaseBinding();
 +        if(video instanceof SurfaceView)((SurfaceView)video).getHolder().removeCallback(resetOutput);
 +    }
 +    final Activity a;
@@ -148,6 +290,29 @@
 +        icon(1,"원래 화면으로 복귀",Gravity.TOP|Gravity.CENTER_HORIZONTAL).setOnClickListener(x->finish(true));
 +        icon(2,"창 닫기",Gravity.TOP|Gravity.RIGHT).setOnClickListener(x->finish(false));
 +        icon(3,"크기 조절",Gravity.BOTTOM|Gravity.RIGHT).setOnTouchListener(drag(true));
++        icon(4,"이전 영상",Gravity.CENTER).setOnClickListener(x->transport(4));
++        center=icon(5,"일시정지",Gravity.CENTER);
++        center.setOnClickListener(x->transport(5));
++        icon(6,"다음 영상",Gravity.CENTER).setOnClickListener(x->transport(6));
++        controls.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->{
++            int w=r-l,h=b-t;
++            int size=Math.max(1,Math.min(dp(56),Math.min(w/4,h/2)));
++            int top=Math.min(dp(44),Math.max(1,(h-size)/2));
++            int y=Math.max(0,(h-size)/2);
++            if(y<dp(44)){top=Math.min(dp(40),h/3);y=top;}
++            for(int i=0;i<7;i++){
++                View item=controls.getChildAt(i);
++                FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)item.getLayoutParams();
++                int side=i>=4?size:top;
++                int x=i>=4?w/2-side/2+(i-5)*Math.min(size+dp(8),(w-size)/3):i==2||i==3?w-side:i==1?w/2-side/2:0;
++                int pos=i>=4?y:i==3?h-side:0;
++                if(i==3 && h<dp(135)){side=Math.min(side,h-y-size);x=w-side;pos=h-side;}
++                if(lp.width!=side || lp.leftMargin!=x || lp.topMargin!=pos || lp.gravity!=(Gravity.LEFT|Gravity.TOP)){
++                    lp.width=side;lp.height=side;lp.gravity=Gravity.LEFT|Gravity.TOP;lp.leftMargin=x;lp.topMargin=pos;
++                    item.setLayoutParams(lp);
++                }
++            }
++        });
 +        diagnostic=new TextView(a);
 +        diagnostic.setBackgroundColor(0xdf181818);diagnostic.setTextColor(Color.WHITE);
 +        diagnostic.setTextSize(13);diagnostic.setGravity(Gravity.CENTER);diagnostic.setPadding(dp(4),dp(4),dp(4),dp(4));
@@ -187,7 +352,8 @@
 +    void visible(boolean show){
 +        controls.removeCallbacks(hide);
 +        controls.setVisibility(show?View.VISIBLE:View.GONE);
-+        if(show)controls.postDelayed(hide,2800);
++        controls.removeCallbacks(updateButtons);
++        if(show){controls.post(updateButtons);controls.postDelayed(hide,2800);}
 +    }
 +    View icon(int id,String name,int gravity){
 +        View b=new View(a){
@@ -208,6 +374,18 @@
 +                    }
 +                }else if(id==2){
 +                    c.drawLine(17,17,31,31,ink);c.drawLine(31,17,17,31,ink);
++                }else if(id>=4){
++                    ink.setStyle(Paint.Style.FILL);
++                    if(id==5 && playing){
++                        c.drawRect(17,15,22,33,ink);c.drawRect(26,15,31,33,ink);
++                    }else{
++                        if(id==4)c.rotate(180,24,24);
++                        Path triangle=new Path();
++                        float left=id==5?19:15;
++                        triangle.moveTo(left,15);triangle.lineTo(left+14,24);triangle.lineTo(left,33);triangle.close();
++                        c.drawPath(triangle,ink);
++                        if(id!=5)c.drawRect(30,15,33,33,ink);
++                    }
 +                }else{
 +                    c.drawLine(24,39,39,24,ink);c.drawLine(33,39,39,33,ink);
 +                }
@@ -231,7 +409,7 @@
 +        if(closed)return;
 +        long end=position();
 +        String clock=start<0||end<0?"시간 미확인":end>start?"시간 진행":"시간 정지";
-+        diagnostic.setText((video instanceof SurfaceView?(retained?"S+":"S"):"T")+" · "+clock+" · "+result);
++        diagnostic.setText((video instanceof SurfaceView?(held?(retained?"S++":"SV"):retained?"S+":"S"):"T")+" · "+clock+" · "+result);
 +        root.postDelayed(()->{diagnostic.setVisibility(View.GONE);inspecting=false;},6500);
 +    }
 +    void sample(int round,long start,int previous,boolean changed){
@@ -379,10 +557,17 @@
 +}
 --- a/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/NativeLibrary.java
 +++ b/overlay/extensions/youtube/src/main/java/app/morphe/extension/youtube/patches/library/NativeLibrary.java
-@@ -28,6 +28,9 @@
+@@ -28,6 +28,16 @@
  /** Native YouTube controls and native incognito only. No separate player/activity or WebView. */
  public final class NativeLibrary {
      private NativeLibrary() {}
++    public interface MediaBinding { void patch_libraryDetach(Object original); }
++    public static boolean keepMediaView(Object owner,android.view.Surface output,Object original,Object replacement){
++        return FloatingVideo.keep(owner,output,original,replacement);
++    }
++    public static void librarySession(android.media.session.MediaSession session,boolean enabled){
++        FloatingVideo.sessionChanged(session,enabled);
++    }
 +    public static boolean retainFloatingOutput(Object previous, android.view.Surface next) {
 +        return FloatingVideo.retain(previous,next);
 +    }
@@ -553,7 +738,7 @@
 +from pathlib import Path
 +import tempfile,subprocess
 +s=next(Path(__file__).resolve().parents[1].rglob('FloatingVideo.java')).read_text()
-+body=s[s.index('    private static volatile FloatingVideo active;'):s.index('    final SurfaceHolder.Callback')]
++body=s[s.index('    private static volatile FloatingVideo active;'):s.index('    private volatile boolean held;')]
 +java="""class FloatingVideo{
 + static class Surface {boolean valid=true;boolean isValid(){return valid;}}
 +"""+body+"""
@@ -575,6 +760,91 @@
 +}"""
 +with tempfile.TemporaryDirectory() as tmp:
 + f=Path(tmp)/'FloatingVideo.java';f.write_text(java);subprocess.run(['java','-ea',str(f)],check=True)
+--- a/tests/controls115.py
++++ b/tests/controls115.py
+@@ -0,0 +1,82 @@
++from pathlib import Path
++import tempfile,subprocess
++s=next(Path(__file__).resolve().parents[1].rglob('FloatingVideo.java')).read_text()
++body=s[s.index('    static volatile WeakReference<MediaSession>'):s.index('    final Runnable updateButtons')]
++code="""import java.lang.ref.WeakReference;
++class Test{
++ Test a=this;
++ static String result="";
++ String getPackageName(){return "yt";}
++ MediaController getMediaController(){return null;}
++ void visible(boolean v){}
++ void message(Test a,String s){result="blocked";}
++ Test getResources(){return this;}
++ int getIdentifier(String n,String k,String p){return 1;}
++ View findViewById(int id){return null;}
++ void sendBroadcast(Intent i){assert i.pkg.equals("yt");result=i.name;}
++ static class Intent{String pkg,name;Intent(String s){name=s;} Intent setPackage(String p){pkg=p;return this;}}
++ static class View{boolean isEnabled(){return true;}boolean hasOnClickListeners(){return false;}boolean performClick(){return false;}}
++ static class KeyEvent {static int KEYCODE_MEDIA_PLAY_PAUSE=85,ACTION_UP=1,ACTION_DOWN=0;KeyEvent(int a,int b){}}
++ static class MediaSession{
++   MediaController m=new MediaController();boolean isActive(){return true;}
++   MediaController getController(){return m;}
++ }
++ static class MediaController{
++   String pkg="yt";
++   String getPackageName(){return pkg;}
++   PlaybackState state=new PlaybackState();
++   PlaybackState getPlaybackState(){return state;}
++   boolean dispatchMediaButtonEvent(KeyEvent k){return false;}
++   TransportControls getTransportControls(){return new TransportControls();}
++   static class TransportControls{
++    void skipToPrevious(){result="previous";} void skipToNext(){result="next";}
++    void play(){result="play";}void pause(){result="pause";}
++   }
++ }
++ static class PlaybackState{
++   int state=0;long actions=31;
++   int getState(){return state;}long getActions(){return actions;}
++   static int STATE_PLAYING=1,STATE_BUFFERING=2,STATE_FAST_FORWARDING=3,STATE_REWINDING=4;
++   static long ACTION_PLAY=1,ACTION_PAUSE=2,ACTION_SKIP_TO_PREVIOUS=4,ACTION_SKIP_TO_NEXT=8,ACTION_PLAY_PAUSE=16;
++ }
++"""+body+"""
++ public static void main(String[] args){
++  Test t=new Test();MediaSession m=new MediaSession();sessionChanged(m,true);
++  t.transport(4);assert result.equals("previous");
++  t.transport(6);assert result.equals("next");
++  t.transport(5);assert result.equals("play");
++  m.m.state.state=1;t.transport(5);assert result.equals("pause");
++  m.m.pkg="other";t.transport(5);assert result.equals("blocked");
++  m.m.pkg="yt";sessionChanged(m,false);t.transport(6);assert result.endsWith(".pip.next");
++  System.out.println("PASS previous, next, play, pause, package check and session clearing");
++ }
++}"""
++with tempfile.TemporaryDirectory() as tmp:
++ f=Path(tmp)/'Test.java';f.write_text(code);subprocess.run(['java','-ea',str(f)],check=True)
++hooks=s[s.index('    private static volatile FloatingVideo active;'):s.index('    static volatile WeakReference<MediaSession>')].replace('android.os.','')
++code="""class FloatingVideo{
++ static class Looper{static Looper myLooper(){return new Looper();}}
++ static class Handler{Handler(Looper l){} void post(Runnable r){r.run();}}
++ static class Surface{boolean valid=true; boolean isValid(){return valid;}}
++ static class NativeLibrary{interface MediaBinding{void patch_libraryDetach(Object o);}}
++ static class Binding implements NativeLibrary.MediaBinding{int count;public void patch_libraryDetach(Object x){count++;}}
++ boolean paused; FloatingVideo a=this;boolean isFinishing(){return false;}boolean isDestroyed(){return false;}
++"""+hooks+"""
++ public static void main(String[] args){
++   Surface out=new Surface(); Object original=new Object(); Binding b=new Binding();
++   FloatingVideo t=new FloatingVideo();active=t;t.boundOutput=out;
++   assert !keep(b,new Surface(),original,null);
++   assert !keep(b,out,original,new Object());
++   assert keep(b,out,original,null);
++   assert !keep(new Binding(),out,original,null);
++   assert !keep(b,out,original,new Object());
++   assert t.owner==null;
++   assert keep(b,out,original,null);
++   t.paused=true;active=null;t.releaseBinding();t.releaseBinding();assert b.count==1;
++   active=t;t.boundOutput=out;assert keep(b,out,original,null);
++   t.paused=false;active=null;t.releaseBinding();assert b.count==1;
++   System.out.println("PASS exact output, player isolation, rebind and cleanup");
++ }
++}"""
++with tempfile.TemporaryDirectory() as tmp:
++ f=Path(tmp)/'FloatingVideo.java';f.write_text(code);subprocess.run(['java','-ea',str(f)],check=True)
 --- a/prepare_native.py
 +++ b/prepare_native.py
 @@ -77,7 +77,25 @@
