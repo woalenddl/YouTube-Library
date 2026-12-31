@@ -1,8 +1,8 @@
 {
-  "download_url": "https://github.com/woalenddl/YouTube-Library/releases/download/v0.11.5/YouTube-Library-Native-v0.11.5.mpp",
+  "download_url": "https://github.com/woalenddl/YouTube-Library/releases/download/v0.11.6/YouTube-Library-Native-v0.11.6.mpp",
   "signature_download_url": "",
-  "version": "0.11.5",
-  "created_at": "2026-12-31T00:57:52Z",
-  "description": "Morphe v2.8.0 · YouTube 21.35.448 · 플레이어 PiP 버튼으로 플로팅 창 열기, 길게 눌러 시스템 PiP. 플로팅 창에 이전 영상, 재생·일시정지, 다음 영상 추가. 유튜브 영상 화면 분리 보류 실험. 실기기 미검증.",
+  "version": "0.11.6",
+  "created_at": "2026-12-31T01:11:25Z",
+  "description": "Morphe v2.8.0 · YouTube 21.35.448 · 플레이어 PiP 버튼으로 플로팅 창 열기, 길게 눌러 시스템 PiP. 홈 이동 시 자동 플로팅 전환, 시청 화면 추천 영상 숨김, 진단 기능 제거. 다른 앱 위에 표시 권한 필요. 실기기 미검증.",
   "upstream_version": "2.8.0"
 }
