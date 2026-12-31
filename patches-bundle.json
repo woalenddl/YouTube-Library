@@ -1,8 +1,8 @@
 {
-  "download_url": "https://github.com/woalenddl/YouTube-Library/releases/download/v0.11.3/YouTube-Library-Native-v0.11.3.mpp",
+  "download_url": "https://github.com/woalenddl/YouTube-Library/releases/download/v0.11.4/YouTube-Library-Native-v0.11.4.mpp",
   "signature_download_url": "",
-  "version": "0.11.3",
-  "created_at": "2026-12-30T17:29:31Z",
-  "description": "Morphe v2.8.0 · YouTube 21.35.448 · 플레이어 PiP 버튼으로 플로팅 창 열기, 길게 눌러 시스템 PiP. 플로팅 창 자동 숨김 버튼 및 길게 눌러 영상 진단. 백그라운드 영상 멈춤 조사 중. 실기기 미검증.",
+  "version": "0.11.4",
+  "created_at": "2026-12-31T00:44:06Z",
+  "description": "Morphe v2.8.0 · YouTube 21.35.448 · 플레이어 PiP 버튼으로 플로팅 창 열기, 길게 눌러 시스템 PiP. 플로팅 창의 유효한 영상 출력 유지 실험. 길게 눌러 진단 시 S+는 출력 해제 보류를 뜻합니다. 실기기 미검증.",
   "upstream_version": "2.8.0"
 }
